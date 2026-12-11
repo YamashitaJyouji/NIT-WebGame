@@ -54,22 +54,51 @@ window.MONORAIL_DATA = {
 
   /* ---------------------------------------------------------------- 2. 駅
      km  : 小倉からの営業キロ（出典: Wikipedia英語版 Kitakyushu Monorail の駅一覧）
-     spot: 駅選択カードに出す一言（出典は landmarks の source / 下記コメント）
+     icons: 駅カード・結果に出す「絵」（文字を読まない子ども向け）。building / first / market / park / museum / expressway / cross / jr / horse / goal / apartments / depot
+     desc    : 駅カード・結果に出す短い文字解説（絵と一緒に表示）
+     appeal  : 「行ってみたい！」と思わせる名所カード（到着時のズーム演出・走行中のお知らせ・最終結果で使う）。name=名所名 / catch=キャッチコピー / tag=たべる みる あそぶ まなぶ あるく のぼる もうすぐ
+     backdrop: 目標駅に着くとき、駅の後ろ（遠く）に出す代表的な建物。kind=建物の種類 / dx,z=ずれ[m] / sc=大きさ / ry=向き（全体の距離・高さ・倍率は backdropView）
+               kind: shotengai castle museum retroMarket highway jrline grandstand town apartments hillHouses depotPark market
+     spot / tip: 旧・説明文（現在は画面に出していません。記録用）
      color: 駅舎・屋根のポップな差し色（演出用）                                      */
   stations: [
-    { id: 'kokura',      name: '小倉',         kana: 'こくら',                 km: 0.0, color: '#ff7a59', spot: '駅ビルの中ほどから発車！', tip: '駅ビル4階がモノレールの終点ホーム。ここから全線8.8km・約19分の旅が始まる' },
-    { id: 'heiwadori',   name: '平和通',       kana: 'へいわどおり',           km: 0.4, color: '#ffb21a', spot: '小倉から最初の駅（0.4 km）', tip: '小倉から最初の駅。わずか0.4kmで着く' },
-    { id: 'tanga',       name: '旦過',         kana: 'たんが',                 km: 0.7, color: '#2fc4b2', spot: '旦過市場・勝山公園が近い', tip: '旦過市場・勝山公園が近い。昔ながらの市場の街' },
-    { id: 'kawaraguchi', name: '香春口三萩野', kana: 'かわらぐちみはぎの',     km: 1.6, color: '#7a6cff', spot: '車窓に旦過市場の再開発', tip: '旦過市場の再開発が車窓から見える。黄金市場やTOTOミュージアムも近い' },
-    { id: 'katano',      name: '片野',         kana: 'かたの',                 km: 2.4, color: '#ff5d8f', spot: '手前で都市高速の上を走る', tip: 'この前後の区間は都市高速道路の上を走る' },
-    { id: 'jono',        name: '城野',         kana: 'じょうの',               km: 3.2, color: '#4aa8ff', spot: 'JR日豊本線をまたぐ', tip: 'JR日豊本線の上をまたいで走る' },
-    { id: 'kitagata',    name: '北方',         kana: 'きたがた',               km: 4.2, color: '#ffa43a', spot: '都市高速と交差する', tip: '都市高速道路と交差するあたり' },
-    { id: 'keibajo',     name: '競馬場前',     kana: 'けいばじょうまえ',       km: 4.9, color: '#46c26a', spot: '小倉競馬場のコースが見える', tip: '小倉競馬場のコースが車窓から見える' },
-    { id: 'moritsune',   name: '守恒',         kana: 'もりつね',               km: 5.7, color: '#e85ad8', spot: '', tip: '終点の企救丘まで、あと3.1km' },
-    { id: 'tokuriki1',   name: '徳力公団前',   kana: 'とくりきこうだんまえ',   km: 6.6, color: '#ff8a4a', spot: '先でユニークなマンション群', tip: 'このあたりからユニークなマンション群の区間' },
-    { id: 'tokuriki2',   name: '徳力嵐山口',   kana: 'とくりきあらしやまぐち', km: 7.3, color: '#3fd0e0', spot: 'ユニークなマンション群の区間', tip: 'ユニークなマンション群が車窓に並ぶ区間' },
-    { id: 'shii',        name: '志井',         kana: 'しい',                   km: 8.2, color: '#9be04a', spot: '', tip: '終点・企救丘の1つ手前の駅（営業キロ8.2km）' },
-    { id: 'kikugaoka',   name: '企救丘',       kana: 'きくがおか',             km: 8.8, color: '#ff6b6b', spot: '志井公園・車両基地が近い', tip: '終点。志井公園・車両基地が近い。全列車がここまで走る' },
+    { id: 'kokura',      name: '小倉',         kana: 'こくら',                 km: 0.0, color: '#ff7a59', desc: '駅ビルから発車！', icons: ['building'], spot: '駅ビルの中ほどから発車！', tip: '駅ビル4階がモノレールの終点ホーム。ここから全線8.8km・約19分の旅が始まる' },
+    { id: 'heiwadori',   name: '平和通',       kana: 'へいわどおり',           km: 0.4, color: '#ffb21a', desc: '小倉からいちばん近い駅。商店街の町', side: 'W', backdrop: [{ kind: 'shotengai', name: '商店街', dx: 0, z: 0, sc: 0.5 }],
+      appeal: { name: '魚町銀天街', catch: '日本で最初のアーケード商店街！歩いて行けるよ', tag: 'あるく', walk: 2, near: '平和通' },
+      icons: ['first'], spot: '小倉から最初の駅（0.4 km）', tip: '小倉から最初の駅。わずか0.4kmで着く' },
+    { id: 'tanga',       name: '旦過',         kana: 'たんが',                 km: 0.7, color: '#2fc4b2', desc: '旦過市場と小倉城（勝山公園）が近いよ', side: 'W', backdrop: [{ kind: 'castle', name: '小倉城', dx: 0, z: 0, sc: 0.55 }],
+      appeal: { name: '小倉城', catch: '旦過市場で食べ歩きしたら、お城にのぼろう！', tag: 'のぼる', walk: 10, near: '旦過', far: true },
+      icons: ['market','park'], spot: '旦過市場・勝山公園が近い', tip: '旦過市場・勝山公園が近い。昔ながらの市場の街' },
+    { id: 'kawaraguchi', name: '香春口三萩野', kana: 'かわらぐちみはぎの',     km: 1.6, color: '#7a6cff', desc: '黄金市場とTOTOミュージアムが近いよ', side: 'W', backdrop: [{ kind: 'museum', name: 'TOTOミュージアム', dx: 14, z: 0, sc: 0.8 }, { kind: 'retroMarket', name: '黄金市場', dx: -16, z: 0, sc: 0.7 }],
+      appeal: { name: 'TOTOミュージアム', catch: 'トイレのひみつと歴史が、おもしろくわかる！', tag: 'まなぶ', walk: 10, near: '香春口三萩野', far: true },
+      icons: ['market','museum'], spot: '車窓に旦過市場の再開発', tip: '旦過市場の再開発が車窓から見える。黄金市場やTOTOミュージアムも近い' },
+    { id: 'katano',      name: '片野',         kana: 'かたの',                 km: 2.4, color: '#ff5d8f', desc: '都市高速道路の上を走るよ', backdrop: [{ kind: 'highway', name: '都市高速', dx: 0, z: 0, sc: 0.6 }],
+      appeal: { name: '都市高速の上を走る', catch: '車を見下ろして、空とぶ気分！', tag: 'みる' },
+      icons: ['expressway'], spot: '手前で都市高速の上を走る', tip: 'この前後の区間は都市高速道路の上を走る' },
+    { id: 'jono',        name: '城野',         kana: 'じょうの',               km: 3.2, color: '#4aa8ff', desc: 'JRの線路の上をまたぐよ', backdrop: [{ kind: 'jrline', name: 'JR日豊本線', dx: 0, z: 0, sc: 0.6 }],
+      appeal: { name: 'JRの電車を真下に見る', catch: '線路の上をまたぐ、ドキドキの景色！', tag: 'みる' },
+      icons: ['jr'], spot: 'JR日豊本線をまたぐ', tip: 'JR日豊本線の上をまたいで走る' },
+    { id: 'kitagata',    name: '北方',         kana: 'きたがた',               km: 4.2, color: '#ffa43a', desc: '都市高速道路と交差するよ', backdrop: [{ kind: 'highway', name: '都市高速', dx: 0, z: 0, sc: 0.6, ry: 1.1 }],
+      appeal: { name: '道路とクロスする', catch: 'モノレールと高速道路が立体交差！', tag: 'みる' },
+      icons: ['cross'], spot: '都市高速と交差する', tip: '都市高速道路と交差するあたり' },
+    { id: 'keibajo',     name: '競馬場前',     kana: 'けいばじょうまえ',       km: 4.9, color: '#46c26a', desc: '小倉競馬場が見えるよ', backdrop: [{ kind: 'grandstand', name: '小倉競馬場', dx: 0, z: 0, sc: 0.6 }],
+      appeal: { name: '小倉競馬場', catch: '本物の馬が走るレースが見られるよ！', tag: 'みる', walk: 0, near: '競馬場前' },
+      icons: ['horse'], spot: '小倉競馬場のコースが見える', tip: '小倉競馬場のコースが車窓から見える' },
+    { id: 'moritsune',   name: '守恒',         kana: 'もりつね',               km: 5.7, color: '#e85ad8', desc: '終点の企救丘まで、あと3.1km', backdrop: [{ kind: 'town', name: '住宅地', dx: 0, z: 0, sc: 0.5 }],
+      appeal: { name: 'ゴールまであと少し', catch: 'ここから終点まで、あと3.1km！', tag: 'もうすぐ' },
+      icons: ['goal'], spot: '', tip: '終点の企救丘まで、あと3.1km' },
+    { id: 'tokuriki1',   name: '徳力公団前',   kana: 'とくりきこうだんまえ',   km: 6.6, color: '#ff8a4a', desc: 'ユニークなマンションが近づくよ', side: 'W', backdrop: [{ kind: 'apartments', name: 'マンション', dx: 0, z: 0, sc: 0.5 }],
+      appeal: { name: 'ユニークなマンション群', catch: 'おもしろい形のマンションを探してみよう！', tag: 'みる' },
+      icons: ['apartments'], spot: '先でユニークなマンション群', tip: 'このあたりからユニークなマンション群の区間' },
+    { id: 'tokuriki2',   name: '徳力嵐山口',   kana: 'とくりきあらしやまぐち', km: 7.3, color: '#3fd0e0', desc: 'ユニークなマンションが並ぶよ', side: 'W', backdrop: [{ kind: 'apartments', name: 'マンション', dx: 0, z: 0, sc: 0.5 }],
+      appeal: { name: 'ユニークなマンション群', catch: '窓の外に、ふしぎな建物がずらり！', tag: 'みる' },
+      icons: ['apartments'], spot: 'ユニークなマンション群の区間', tip: 'ユニークなマンション群が車窓に並ぶ区間' },
+    { id: 'shii',        name: '志井',         kana: 'しい',                   km: 8.2, color: '#9be04a', desc: '終点の1つ手前。丘の住宅地', side: 'W', backdrop: [{ kind: 'hillHouses', name: '丘の住宅地', dx: 0, z: 0, sc: 0.35 }],
+      appeal: { name: '丘の上の住宅地', catch: '丘の上まで家がびっしり！ゴールはあと1駅', tag: 'もうすぐ' },
+      icons: ['goal'], spot: '', tip: '終点・企救丘の1つ手前の駅（営業キロ8.2km）' },
+    { id: 'kikugaoka',   name: '企救丘',       kana: 'きくがおか',             km: 8.8, color: '#ff6b6b', desc: '終点！車両基地と志井公園が近いよ', side: 'W', backdrop: [{ kind: 'depotPark', name: '車両基地・公園', dx: -8, z: 0, sc: 0.45 }],
+      appeal: { name: '車両基地と志井公園', catch: 'モノレールのおうちを見て、公園であそぼう！', tag: 'あそぶ' },
+      icons: ['depot','park'], spot: '志井公園・車両基地が近い', tip: '終点。志井公園・車両基地が近い。全列車がここまで走る' },
   ],
 
   /* ---------------------------------------------------------------- 3. 名所
@@ -127,10 +156,13 @@ window.MONORAIL_DATA = {
       source: 'https://www.kitakyushu-monorail.co.jp/route/kikugaoka.php' },
 
     // 徒歩圏の名所（既定では非表示）。landmarkFilter に 'walk' を足すと出ます。
-    { id: 'kokuraCastle', name: '小倉城', kind: 'castle', km: 0.55, z: -380, enabled: true, evidence: 'walk',
-      caption: '唐造りの天守。最寄りはJR西小倉駅から徒歩約10分。モノレールの車窓から見えるかは未確認',
+    { id: 'kokuraCastle', name: '小倉城', kind: 'castle', km: 0.55, z: 380, enabled: true, evidence: 'walk',
+      side: 'W', caption: '唐造りの天守。モノレール線路の西がわ。旦過駅から徒歩約10分（目安・未確認）。車窓から見えるかも未確認',
       source: 'https://www.ana.co.jp/ja/hk/japan-travel-planner/fukuoka/0000027.html' },
   ],
+
+  /* 駅の後ろの建物の見せ方: z=線路からの奥行き[m]（マイナス） / lift=持ち上げる高さ[m]（駅名看板や屋根の上に見せるため） / scale=全体の拡大 */
+  backdropView: { z: -140, lift: 26, scale: 2, farMul: 1.7 },   // farMul: 最寄り駅から遠い名所は、奥へこの倍率だけ離して小さく見せる
 
   /* ---------------------------------------------------------------- 4. ゲージ
      maxM        ゲージ最大距離[m]（路線 8.8 km + 余裕）
@@ -147,10 +179,13 @@ window.MONORAIL_DATA = {
     { id: 'GREAT',   tol: 5,  score: 600,  label: 'GREAT!',   sub: 'ナイス停車！',   color: '#6dffb8', edge: '#06503a' },
     { id: 'GOOD',    tol: 10, score: 300,  label: 'GOOD',     sub: '停車成功',       color: '#8fdcff', edge: '#0b3c66' },
   ],
+  /* 失敗の種類。オーバーラン（終端突破・脱線）はなし。
+     over  : 目標駅より先で停車（行きすぎ）   short : 手前で停車
+     depot : パワーを出しすぎて終点も通り過ぎる（MAX付近）→ 回送になって車庫に戻ってしまう */
   fail: {
-    over:   { id: 'OVER',  label: 'OVER RUN', sub: '止まりきれず通過！', color: '#ff5a6e', edge: '#4c0010' },
+    over:   { id: 'OVER',  label: '行きすぎ', sub: 'ちょっと先で停まっちゃった', color: '#ff5a6e', edge: '#4c0010' },
     short:  { id: 'SHORT', label: 'SHORT',    sub: '手前で停車…',       color: '#ff9a5a', edge: '#4c1f00' },
-    derailSub: '終端を突破！脱線！',
+    depot:  { id: 'DEPOT', label: '車庫入り', sub: 'パワーの出しすぎ！車庫に戻っちゃった', color: '#ffb347', edge: '#4c2a00' },
   },
 
   /* ---------------------------------------------------------------- 6. 走行・演出
@@ -168,8 +203,8 @@ window.MONORAIL_DATA = {
     sec: 2.6, anticipate: 0.7, skipAfter: 0.6, travelMaxM: 180, accelPower: 1.7, minCamX: 55,   // minCamX: カメラが駅ビルの中に入らない下限の位置[m]
    
     shots: [
-      { until: 0.7, mode: 'fixed',  pos: [100, 5, 30],   look: [5, 2.5, 0],  dolly: [-10, 0.5, -6], fov: 54, fovTo: 48, shake: 0.18 },   // ① ビルの南面を斜めから。開口の奥で車両が震える
-      { until: 1.6, mode: 'fixed',  pos: [118, 2.2, 32], look: [45, 5.5, 0], dolly: [-8, 0.6, 0],  track: 0.55, lead: 24, fov: 62, fovTo: 74, shake: 0.5 },   // ② 出口側の低い位置。飛び出す瞬間
+      { until: 0.7, mode: 'fixed',  pos: [66, 3.2, 17],   look: [-6, 3, 0],  dolly: [-6, 0.3, -3], fov: 52, fovTo: 46, shake: 0.18 },   // ① ビルの南面を斜めから。開口の奥で車両が震える
+      { until: 1.6, mode: 'fixed',  pos: [90, 3, 22], look: [45, 4, 0], dolly: [-8, 0.6, 0],  track: 0.7, lead: 20, fov: 56, fovTo: 66, shake: 0.5 },   // ② 出口側の低い位置。飛び出す瞬間
       { until: 2.6, mode: 'follow', pos: [12, 6, 60],    look: [6, 3, 0],                          fov: 52, fovTo: 64, shake: 0.35 },   // ③ 横から追走。そのまま走行へ
     ],
   },
@@ -323,7 +358,7 @@ window.MONORAIL_DATA = {
   camera: {
     run:    { pos: [-84, 12, 22], look: [20, 6, 0], fov: 55, fovAtSpeed: 22 },
     station:{ pos: [-4, 10, 44], look: [0, 4, -2], fov: 50 },
-    charge: { pos: [-46, 4.6, 3], look: [70, 4, 0], fov: 62 },
+    charge: { pos: [-50, 7, 3], look: [60, 4.6, 0], fov: 62 },   // 車止め・看板の上から、車両全体が見える位置
     title:  { radius: 96, height: 26, fov: 52 },
   },
 
@@ -331,11 +366,11 @@ window.MONORAIL_DATA = {
   storageKey: 'kokura-monorail-dash.best.v3',
   text: {
     title1: '小倉貫通！', title2: 'モノレール・ダッシュ', tagline: '小倉駅ビルを突き抜けろ',
-    rules: ['画面を長押しでパワーをためる', '目標駅の位置で指を離して発車', 'ぴたっと停めて高得点'],
-    start: 'TAP TO START',
+    rules: ['画面を長押しでパワーをためる', '目標駅の位置ではなして発車', 'ぴたっと停めて高得点'],
+    start: 'TAP TO START  タップしてスタート',
     ready: '長押しでチャージ',
-    charging: '狙った位置で離して発車！',
-    chargeMax: '最大！指を離して発車',
+    charging: '狙った位置ではなして発車！',
+    chargeMax: '最大！はなすと車庫に戻っちゃう！',
     next: 'タップで次のラウンドへ',
     toFinal: 'タップで結果を見る',
     retry: 'タップでもう一度',

@@ -65,9 +65,9 @@ body {
    ========================================================================== */
 const fatal = (msg) => { const f = document.getElementById('fatal'); f.textContent = msg; f.style.display = 'flex'; };
 const DATA = window.MONORAIL_DATA;
-const BUILD = 'v17';
+const BUILD = 'v18';
 if (!DATA) { fatal('game-data.js を読み込めませんでした。同じ場所に置いてください。'); return; }
-if (!DATA.score || DATA.score.justTol == null || !DATA.bgm || !DATA.online) { fatal('game-data.js が古い版です。kokura-monorail-dash.html と game-data.js を両方とも新しい版に差し替え、ブラウザを再読み込み（キャッシュ削除）してください。'); return; }
+if (!DATA.score || DATA.score.justTol == null || !DATA.bgm || !DATA.online || !DATA.backdropView || !DATA.fail || !DATA.fail.depot) { fatal('game-data.js が古い版です。kokura-monorail-dash.html と game-data.js を両方とも新しい版に差し替え、ブラウザを再読み込み（キャッシュ削除）してください。'); return; }
 if (!window.THREE) { fatal('3Dライブラリ（three.js）を読み込めませんでした。通信状況を確認して再読み込みしてください。'); return; }
 const T = window.THREE;
 
@@ -77,6 +77,7 @@ const LAST = STATIONS[STATIONS.length - 1];
 const TRACK_Y = 14;                                   // 高架の高さ[m]（演出用）
 const TRAIN_LEN = DATA.train.lengthM;                 // 60.47 m（実車）
 const END_X = LAST.m + TRAIN_LEN / 2 + DATA.run.endBufferM;   // 終端の車止め位置[m]
+const DEPOT_M = END_X - TRAIN_LEN / 2;                        // これ以上パワーを出すと、終点も通り過ぎて車庫に戻ってしまう距離[m]
 const FONT_D = '"Dela Gothic One", "Hiragino Sans", "Yu Gothic", "Meiryo", sans-serif';
 const FONT_B = '"Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic", "Meiryo", sans-serif';
 const DISP = { font: FONT_D, weight: 400 };
@@ -234,6 +235,7 @@ const Sound = {
     if (id === 'PERFECT') { [660, 880, 1100, 1320].forEach((f, i) => this.tone(f, 0.28, { type: 'triangle', gain: 0.18, delay: i * 0.09 })); [0.1, 0.35, 0.6, 0.85].forEach((d) => this.noise(0.2, { type: 'highpass', f0: 4000, f1: 1800, gain: 0.12, delay: d })); }
     else if (id === 'GREAT') { [660, 880, 990].forEach((f, i) => this.tone(f, 0.25, { type: 'triangle', gain: 0.17, delay: i * 0.09 })); }
     else if (id === 'GOOD') { [620, 780].forEach((f, i) => this.tone(f, 0.22, { type: 'triangle', gain: 0.15, delay: i * 0.1 })); }
+    else if (id === 'DEPOT') { [660, 554, 440, 330].forEach((f, i) => this.tone(f, 0.3, { type: 'triangle', gain: 0.16, delay: i * 0.15 })); }   // 車庫入り: やさしい下降チャイム
     else { this.tone(170, 0.55, { type: 'sawtooth', slide: 0.5, gain: 0.2 }); this.noise(0.4, { type: 'lowpass', f0: 800, f1: 200, gain: 0.3 }); }
   },
   // ゾクッとする「何かが来る」予兆の音（逆再生のような膨らみ + 不協和の持続音 + 鐘）
@@ -365,11 +367,11 @@ const Music = {
    5. STATE & RULES  ―  ゲーム状態 / 判定 / 採点（距離は実距離[m]）
    ========================================================================== */
 const Judgement = {
-  evaluate(err, derailed) {
+  evaluate(err, depot) {
     const a = Math.abs(err);
     for (const j of DATA.judge) if (a <= j.tol) return Object.assign({ ok: true }, j);
-    const f = err > 0 ? DATA.fail.over : DATA.fail.short;
-    return Object.assign({ ok: false, score: 0, tol: 0 }, f, derailed ? { sub: DATA.fail.derailSub } : {});
+    const f = depot ? DATA.fail.depot : err > 0 ? DATA.fail.over : DATA.fail.short;   // 出しすぎ → 車庫入り（オーバーラン・脱線はなし）
+    return Object.assign({ ok: false, score: 0, tol: 0 }, f);
   },
 };
 
@@ -443,6 +445,11 @@ const Gauge = {
         if (p < pt - z) return p / (pt - z) * (targetM - Z);
         if (p <= pt + z) return targetM + (p - pt) / z * Z;
         return targetM + Z + (p - pt - z) / (1 - pt - z) * (c.maxM - targetM - Z);
+      },
+      toP(m) {                                           // toMeters の逆（メートル → ゲージ位置 0..1）
+        if (m < targetM - Z) return m / (targetM - Z) * (pt - z);
+        if (m <= targetM + Z) return pt + (m - targetM) / Z * z;
+        return pt + z + (m - targetM - Z) / (c.maxM - targetM - Z) * (1 - pt - z);
       },
       update(dt) {
         const near = Math.abs(this.p - pt) < z;
@@ -518,6 +525,16 @@ const Spoiler = {
     else if (s.kind === 'cutin') { this.cut = { t0: this.t, s }; if (s.style === 'rev') Flash.hit('#ffffff', 0.5, 6); }
     else if (s.kind === 'persona') this.per = { t0: this.t, s };
     else if (s.kind === 'kakutei') { this.kak = this.t; this.calm = false; Flash.hit('#fff3c0', 0.7, 3); }
+  },
+  // 発車前の決めカット / ガセのカットインを飛ばす（素早く 3 回タップ）。確定までのランプや状態は、飛ばした分だけ進める
+  skip() {
+    if (!this.on) return; const st = this.stages(); let T = this.t;
+    st.forEach((s) => { if (s.when !== 'run' && (s.hold || s.kind === 'persona')) T = Math.max(T, s.at + (s.dur || 1.8)); });
+    st.forEach((s, i) => {
+      if (this.fired[i] || s.when === 'run' || s.at >= T || s.kind === 'kakutei') return; this.fired[i] = true;
+      if (s.kind === 'lamp') { this.lamps = Math.max(this.lamps, (s.n || 0) + 1); this.calm = false; } else if (s.kind === 'lampoff') { this.lamps = 0; this.calm = true; }
+    });
+    this.t = Math.max(this.t, T); this.cut = null; this.per = null;
   },
   // 停車までに確定まで届かなかったときは、ここで確定させる（必ず「確定」で終わる）
   settle() {
@@ -700,7 +717,55 @@ const Ranking = {
 /* ==========================================================================
    7. HUD  ―  共通 UI パーツ（2D 重ね描き）
    ========================================================================== */
+/* ---- 駅の絵（文字を読まない子ども向けのピクトグラム）。Icons.badge(g, 種類, 中心x, 中心y, 半径) ---- */
+const Icons = {
+  glyph: {
+    building(g) { g.fillStyle = '#6f9cf0'; g.fillRect(-7, -14, 14, 22); g.fillStyle = '#fff'; for (let r = 0; r < 3; r++) for (let c = 0; c < 2; c++) g.fillRect(-4.5 + c * 5, -11 + r * 5, 3, 3); g.fillStyle = '#ffd24a'; g.fillRect(-2, 3, 4, 5); g.fillStyle = '#fff'; g.fillRect(-14, 9, 28, 5); g.fillStyle = '#2c63b8'; g.fillRect(-14, 11.5, 28, 1.6); },
+    first(g) { g.fillStyle = '#7a5a3a'; g.fillRect(-8, -14, 2, 28); g.fillStyle = '#ff5d3a'; g.beginPath(); g.moveTo(-6, -14); g.lineTo(13, -8); g.lineTo(-6, -2); g.closePath(); g.fill(); g.fillStyle = '#ff5d3a'; g.font = '900 15px sans-serif'; g.textAlign = 'center'; g.fillText('1', 4, 13); },
+    market(g) { for (let i = 0; i < 5; i++) { g.fillStyle = i % 2 ? '#fff' : '#ef4b4b'; g.fillRect(-12.5 + i * 5, -12, 5, 7); g.beginPath(); g.arc(-10 + i * 5, -5, 2.5, 0, Math.PI); g.fill(); } g.fillStyle = '#c98a4b'; g.fillRect(-11, 2, 22, 10); g.fillStyle = '#ff9a2e'; g.beginPath(); g.arc(-6, 0.5, 3, 0, 7); g.fill(); g.fillStyle = '#5ccf5c'; g.beginPath(); g.arc(0, 0.5, 3, 0, 7); g.fill(); g.fillStyle = '#ef4b4b'; g.beginPath(); g.arc(6, 0.5, 3, 0, 7); g.fill(); },
+    park(g) { g.fillStyle = '#8b5a2b'; g.fillRect(-2, 2, 4, 10); g.fillStyle = '#3fbf5f'; g.beginPath(); g.arc(0, -4, 9.5, 0, 7); g.fill(); g.fillStyle = '#6fe08a'; g.beginPath(); g.arc(-3, -7, 3.5, 0, 7); g.fill(); g.fillStyle = '#6fd078'; g.fillRect(-13, 12, 26, 2.5); },
+    museum(g) { g.fillStyle = '#c7a06a'; g.beginPath(); g.moveTo(-14, -4); g.lineTo(0, -14); g.lineTo(14, -4); g.closePath(); g.fill(); g.fillStyle = '#e9edf5'; for (let i = 0; i < 4; i++) g.fillRect(-10 + i * 6.5, -2, 3.2, 12); g.fillStyle = '#c7a06a'; g.fillRect(-14, 10, 28, 3.5); },
+    expressway(g) { g.fillStyle = '#5a6378'; g.fillRect(-14, 5, 28, 8); g.fillStyle = '#ffd24a'; for (let i = 0; i < 4; i++) g.fillRect(-12 + i * 7, 9, 4, 1.5); g.fillStyle = '#ff6b6b'; g.fillRect(-4, 0, 10, 5); g.fillRect(-2, -2.5, 6, 3); g.fillStyle = '#9aa8c4'; g.fillRect(-14, -5, 28, 2.5); g.fillStyle = '#fff'; g.fillRect(-11, -13, 22, 8); g.fillStyle = '#2c63b8'; g.fillRect(-11, -8.5, 22, 2); g.fillStyle = '#2a4a86'; for (let i = 0; i < 4; i++) g.fillRect(-9 + i * 5, -12, 3.2, 3); },
+    cross(g) { g.fillStyle = '#5a6378'; g.fillRect(-4.5, -14, 9, 28); g.fillStyle = '#ffd24a'; for (let i = 0; i < 4; i++) g.fillRect(-0.8, -12 + i * 7, 1.6, 4); g.fillStyle = '#9aa8c4'; g.fillRect(-14, -3, 28, 3); g.fillStyle = '#fff'; g.fillRect(-12, -11, 24, 8); g.fillStyle = '#2c63b8'; g.fillRect(-12, -6.5, 24, 2); g.fillStyle = '#2a4a86'; for (let i = 0; i < 4; i++) g.fillRect(-10 + i * 5.5, -10, 3.4, 3); },
+    jr(g) { g.fillStyle = '#9aa8c4'; g.fillRect(-14, -14, 28, 3); g.fillStyle = '#2c63b8'; g.fillRect(-9, -13, 18, 2); g.fillStyle = '#e8eef7'; g.fillRect(-8, -6, 16, 16); g.fillStyle = '#2a4a86'; g.fillRect(-6, -4, 12, 7); g.fillStyle = '#f08c28'; g.fillRect(-8, 5, 16, 2); g.fillStyle = '#ffd24a'; g.beginPath(); g.arc(-4.5, 8.5, 1.3, 0, 7); g.arc(4.5, 8.5, 1.3, 0, 7); g.fill(); g.fillStyle = '#8a94aa'; g.fillRect(-13, 11.5, 26, 1.6); },
+    horse(g) { g.fillStyle = '#7fcf6f'; g.strokeStyle = '#c98a4b'; g.lineWidth = 3; g.beginPath(); g.ellipse(0, 0, 13, 9, 0, 0, 7); g.fill(); g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 2.4; g.beginPath(); g.arc(0, -1, 4.5, -0.15 * Math.PI, 1.15 * Math.PI, false); g.stroke(); },
+    goal(g) { g.fillStyle = '#7a5a3a'; g.fillRect(-9, -14, 2, 28); for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) { g.fillStyle = (r + c) % 2 ? '#fff' : '#222'; g.fillRect(-7 + c * 5, -14 + r * 5, 5, 5); } g.strokeStyle = '#222'; g.lineWidth = 0.8; g.strokeRect(-7, -14, 20, 15); },
+    apartments(g) { g.fillStyle = '#ff8fb0'; g.fillRect(-14, -5, 9, 18); g.fillStyle = '#ffd24a'; g.fillRect(6, -1, 8, 14); g.save(); g.rotate(0.1); g.fillStyle = '#6f9cf0'; g.fillRect(-4, -14, 10, 27); g.restore(); g.fillStyle = '#fff'; for (let r = 0; r < 3; r++) { g.fillRect(-12, -2 + r * 5, 2.5, 2.5); g.fillRect(-1.5 + r * 0.3, -10 + r * 7, 3, 3); g.fillRect(8.5, 2 + r * 4, 2.5, 2); } },
+    depot(g) { g.fillStyle = '#b4c2dc'; g.fillRect(-14, -3, 28, 15); g.fillStyle = '#1aa7e0'; g.fillRect(-15, -8, 30, 6); g.fillStyle = '#2a3350'; g.beginPath(); g.moveTo(-7, 12); g.lineTo(-7, 3); g.arc(0, 3, 7, Math.PI, 0); g.lineTo(7, 12); g.closePath(); g.fill(); g.fillStyle = '#fff'; g.fillRect(-4.5, 5, 9, 7); g.fillStyle = '#2c63b8'; g.fillRect(-4.5, 8, 9, 1.5); },
+  },
+  badge(g, kind, cx, cy, r, o = {}) {
+    const f = this.glyph[kind]; if (!f) return;
+    g.save(); g.translate(cx, cy); g.fillStyle = 'rgba(255,255,255,0.96)'; g.strokeStyle = o.ring || '#ffd24a'; g.lineWidth = Math.max(1.5, r * 0.12);
+    g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.save(); g.scale(r / 21, r / 21); f(g); g.restore(); g.restore();
+  },
+};
+
+/* 名所の置き場所: side='W' は線路の西がわ（+z）、既定は東がわ（-z）。最寄り駅から遠い名所(far)は奥へ離す */
+const bdSide = (st) => (st.side === 'W' ? 1 : -1);
+const bdZ = (st) => { const V = Object.assign({ z: -140, farMul: 1.7 }, DATA.backdropView || {}); return bdSide(st) * Math.abs(V.z) * (st.appeal && st.appeal.far ? V.farMul : 1); };
+
 const Hud = {
+  /* 名所カード（絵 + 名所名 + キャッチコピー + タグ）。到着時は大きく、走行中のお知らせは mini */
+  spotCard(g, st, k, y, t, mini) {
+    const a = st.appeal; if (!a || k <= 0) return;
+    const TAGC = { たべる: '#ff8a4a', みる: '#4aa8ff', あそぶ: '#46c26a', まなぶ: '#a58bff', あるく: '#ffb21a', のぼる: '#ff5d8f', もうすぐ: '#ffd24a' }, col = TAGC[a.tag] || st.color || '#ffd24a';
+    const far = !!a.far, hasWalk = a.walk !== undefined, ic = (st.icons || [])[0] || 'building', h = mini ? 56 : (hasWalk ? 108 : 94), pul = 1 + 0.06 * Math.sin(t * 6);
+    g.save(); g.globalAlpha = Math.min(1, k * 1.5); g.translate(mini ? (1 - k) * 340 : 0, mini ? 0 : (1 - k) * -50);
+    Gfx.rr(g, 16, y, 328, h, 16); g.fillStyle = 'rgba(6,14,36,0.92)'; g.fill(); g.strokeStyle = col; g.lineWidth = 2.5; g.stroke();
+    const r = mini ? 19 : 31, cy = y + h / 2;
+    Icons.badge(g, ic, 16 + 14 + r, cy, r * pul, { ring: col });
+    const tx = 16 + 14 + r * 2 + 12, tw = 328 - (tx - 16) - 12;
+    Gfx.rr(g, 344 - 12 - 54, y + 8, 54, mini ? 18 : 22, 11); g.fillStyle = col; g.fill();
+    Gfx.text(g, a.tag, 344 - 12 - 27, y + (mini ? 21 : 24), { size: mini ? 11 : 13, weight: 900, align: 'center', color: '#10234a' });
+    if (!mini) Gfx.text(g, far ? 'ちょっと とおいよ' : 'おでかけスポット', tx, y + 24, { size: 11, weight: 900, color: '#ffd24a' });
+    Gfx.text(g, a.name, tx, y + (mini ? 29 : 52), Object.assign({}, DISP, { size: Gfx.fit(g, a.name, mini ? tw - 62 : tw, mini ? 16 : 24, FONT_D, 400) }));
+    const walkTxt = a.walk === 0 ? '駅の すぐそば！' : (a.walk ? `${a.near || st.name}駅から 徒歩約${a.walk}分` : '');
+    const sub = mini ? (far && walkTxt ? walkTxt : a.catch) : a.catch;
+    Gfx.text(g, sub, tx, y + (mini ? 47 : 76), { size: Gfx.fit(g, sub, tw, mini ? 11 : 13, FONT_B, 700), weight: 700, color: '#9fe6ff' });
+    if (!mini && walkTxt) Gfx.text(g, (far ? '最寄り: ' : '') + walkTxt, tx, y + 98, { size: Gfx.fit(g, '最寄り: ' + walkTxt, tw, 12, FONT_B, 700), weight: 900, color: far ? '#ffd24a' : '#9dffb8' });
+    g.restore();
+  },
   topBar(g, showRound = true) {
     if (showRound) {
       Gfx.text(g, `ROUND ${State.round + 1}/${DATA.rounds}`, 16, 32, { size: 13, color: '#e6f0ff', stroke: 'rgba(0,0,0,0.5)', strokeW: 4 });
@@ -725,14 +790,18 @@ const Hud = {
   targetCard(g, target, k) {
     const y = 52 - (1 - k) * 100;
     g.save(); g.globalAlpha = U.clamp(k * 1.5, 0, 1);
-    Gfx.rr(g, 16, y, 328, 92, 14); g.fillStyle = 'rgba(6,14,36,0.84)'; g.fill(); g.strokeStyle = 'rgba(120,190,255,0.45)'; g.lineWidth = 1.5; g.stroke();
+    Gfx.rr(g, 16, y, 328, 134, 14); g.fillStyle = 'rgba(6,14,36,0.84)'; g.fill(); g.strokeStyle = 'rgba(120,190,255,0.45)'; g.lineWidth = 1.5; g.stroke();
     Gfx.text(g, '目標駅', 30, y + 24, { size: 12, color: '#ffbf3a' });
     const fs = Gfx.fit(g, target.name, 200, 32, FONT_D, 400);
     Gfx.text(g, target.name, 30, y + 58, Object.assign({}, DISP, { size: fs }));
     Gfx.text(g, target.kana, 30, y + 74, { size: 10, color: '#8ea8d8' });
     Gfx.text(g, '小倉からの営業キロ', 330, y + 24, { size: 11, align: 'right', color: '#8ea8d8' });
     Gfx.text(g, U.km1(target.m), 330, y + 62, Object.assign({}, DISP, { size: 30, align: 'right', color: '#ffd24a' }));
-    if (target.spot) Gfx.text(g, '★ ' + target.spot, 30, y + 88, { size: Gfx.fit(g, '★ ' + target.spot, 296, 12, FONT_B, 700), color: '#9fe6ff' });
+    // 駅の説明は文字ではなく絵で見せる（駅まわりのピクトグラム + 路線の中での位置）
+    const iy = y + 94; (target.icons || []).forEach((k, i) => Icons.badge(g, k, 46 + i * 38, iy, 15));
+    const sx0 = 150, sx1 = 326; g.strokeStyle = '#3c5a92'; g.lineWidth = 3; g.lineCap = 'round'; g.beginPath(); g.moveTo(sx0, iy); g.lineTo(sx1, iy); g.stroke();
+    for (const s of STATIONS) { const px = sx0 + s.m / LAST.m * (sx1 - sx0), isT = s === target; g.fillStyle = isT ? '#ffd24a' : '#8fb0e8'; g.beginPath(); g.arc(px, iy, isT ? 6 + Math.sin(Date.now() / 160) : 3, 0, Math.PI * 2); g.fill(); }
+    if (target.desc) Gfx.text(g, '★ ' + target.desc, 30, y + 126, { size: Gfx.fit(g, '★ ' + target.desc, 298, 13, FONT_B, 700), weight: 700, color: '#9fe6ff' });
     g.restore();
   },
   gauge(g, gauge, y) {
@@ -750,13 +819,18 @@ const Hud = {
     for (const [j, col] of bands) { const bw = Math.max(2.5, j.tol / gauge.Z * zw); g.fillStyle = col; g.fillRect(cx - bw, y, bw * 2, h); }
     const fw = gauge.p * w, fg = g.createLinearGradient(x, 0, x + w, 0); fg.addColorStop(0, '#19c7ff'); fg.addColorStop(1, '#ff8a3d');
     g.globalAlpha = 0.85; g.fillStyle = fg; g.fillRect(x, y + 8, fw, h - 16); g.globalAlpha = 1;
+    const dx = x + gauge.toP(DEPOT_M) * w;                       // ここから先は「車庫に戻っちゃう」ゾーン（赤いしましま）
+    g.save(); g.beginPath(); g.rect(dx, y, x + w - dx, h); g.clip(); g.fillStyle = 'rgba(255,70,90,0.38)'; g.fillRect(dx, y, x + w - dx, h);
+    g.strokeStyle = 'rgba(255,255,255,0.4)'; g.lineWidth = 2; for (let hx = dx - h; hx < x + w; hx += 8) { g.beginPath(); g.moveTo(hx, y + h); g.lineTo(hx + h, y); g.stroke(); } g.restore();
     g.restore();
+    const inDepot = m >= DEPOT_M, pul = inDepot ? 1 + 0.18 * Math.sin(Date.now() / 90) : 1;
+    Icons.badge(g, 'depot', x + w + 12, y + h / 2, 11 * pul, { ring: inDepot ? '#ff3b4d' : '#ff8a96' });
     g.strokeStyle = '#ffd24a'; g.lineWidth = 1.5; g.strokeRect(cx - zw, y - 1, zw * 2, h + 2);
     g.fillStyle = '#ffd24a'; g.beginPath(); g.moveTo(cx - 6, y - 5); g.lineTo(cx + 6, y - 5); g.lineTo(cx, y + 4); g.closePath(); g.fill();
     const px = x + fw; g.fillStyle = '#fff'; g.shadowColor = '#9fe6ff'; g.shadowBlur = 10; g.fillRect(px - 2, y - 5, 4, h + 10); g.shadowBlur = 0;
     if (gauge.p >= 1) Gfx.text(g, 'MAX!', x + w / 2, y + h / 2 + 6, Object.assign({}, DISP, { size: 20, align: 'center', color: '#ff8a3d', stroke: '#2a0f00', strokeW: 6, alpha: 0.65 + 0.35 * Math.sin(Date.now() / 70) }));
     Gfx.text(g, '0 km', x, y + h + 13, { size: 10, color: '#cfe0ff', stroke: 'rgba(0,0,0,0.5)', strokeW: 3 });
-    Gfx.text(g, (c.maxM / 1000).toFixed(0) + ' km', x + w, y + h + 13, { size: 10, align: 'right', color: '#cfe0ff', stroke: 'rgba(0,0,0,0.5)', strokeW: 3 });
+    Gfx.text(g, (c.maxM / 1000).toFixed(0) + ' km', x + w - 20, y + h + 13, { size: 10, align: 'right', color: '#cfe0ff', stroke: 'rgba(0,0,0,0.5)', strokeW: 3 });
     Gfx.text(g, `±${gauge.Z} m 拡大`, cx, y + h + 26, { size: 10, align: 'center', color: '#ffd24a', stroke: 'rgba(0,0,0,0.5)', strokeW: 3 });
     g.restore();
   },
@@ -953,15 +1027,16 @@ function buildStation(st) {
   box(g, 80, 0.7, 10, mRoof, 0, TRACK_Y + 7.4, -4.9, 0.12);
   for (const x of [-38, -19, 0, 19, 38]) cyl(g, 0.3, 0.3, 7, 8, mPost, x, TRACK_Y + 3.9, -7.3);
   const tex = signTexture(st.name, st.kana, '#10234a', '#ffffff', '#ffd24a');
-  const sign = new T.Mesh(new T.PlaneGeometry(26, 8.1), new T.MeshBasicMaterial({ map: tex, transparent: true, side: T.DoubleSide })); sign.position.set(0, TRACK_Y + 13, -4.9); g.add(sign);
-  box(g, 0.5, 5.6, 0.5, mPost, -9, TRACK_Y + 10.2, -4.9); box(g, 0.5, 5.6, 0.5, mPost, 9, TRACK_Y + 10.2, -4.9);
+  const signG = new T.Group(); g.add(signG);          // 駅名看板（到着の結果では、後ろの建物を見せるために外す）
+  const sign = new T.Mesh(new T.PlaneGeometry(26, 8.1), new T.MeshBasicMaterial({ map: tex, transparent: true, side: T.DoubleSide })); sign.position.set(0, TRACK_Y + 13, -4.9); signG.add(sign);
+  box(signG, 0.5, 5.6, 0.5, mPost, -9, TRACK_Y + 10.2, -4.9); box(signG, 0.5, 5.6, 0.5, mPost, 9, TRACK_Y + 10.2, -4.9);
   // 停止位置の目安（桁の上に塗装）: 中央 + ±1/5/10 m
   const mark = new T.Group(); mark.position.set(0, TRACK_Y + 0.28, -2.6); g.add(mark);
   box(mark, 0.6, 0.06, 2.2, basic('#ffd24a'), 0, 0, 0);
   for (const j of DATA.judge) for (const s of [-1, 1]) box(mark, 0.25, 0.06, 1.4, basic(j.color), s * j.tol, 0, 0);
   const beacon = new T.Mesh(new T.CylinderGeometry(2.6, 2.6, 70, 18, 1, true), new T.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.28, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide }));
   beacon.position.set(0, TRACK_Y + 35, -2.6); beacon.visible = false; g.add(beacon);
-  return { group: g, beacon, st };
+  return { group: g, beacon, st, signG };
 }
 
 /* ---- 空・星・太陽 ---- */
@@ -1045,7 +1120,8 @@ const Landmarks = {
     for (let k = 0; k < 10; k++) box(g, 2.4, 3.2, 0.14, basic('#21345c'), -30 + k * 6.6, slotBot + 3.6, -2.3);
     box(g, 2.2, 3.4, 5, mat('#ffcf3a'), -42, TRACK_Y + 1.7, 0, 0.12);
     for (let i = 0; i < 3; i++) box(g, 2.3, 0.7, 5.1, mat('#222222'), -42, TRACK_Y + 0.8 + i * 1.0, 0);
-    const flat = (tex, w, h, x, y, z, ry) => { const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ map: tex, transparent: true, side: T.DoubleSide })); m.rotation.y = ry; m.position.set(x, y, z); g.add(m); return m; };
+    const signs = [];                                  // 看板（発車シーンではモノレールに被らないよう外す）
+    const flat = (tex, w, h, x, y, z, ry) => { const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ map: tex, transparent: true, side: T.DoubleSide })); m.rotation.y = ry; m.position.set(x, y, z); g.add(m); signs.push(m); return m; };
     flat(signTexture('モノレール', '小倉駅  1・2番線', '#10234a', '#ffffff', '#1aa7e0'), 14, 4.4, -28, slotTop - 3.6, -6, -Math.PI / 2);
     // 南面: ガラスの壁と、線路が出る開口（発車の間はガラスを外して断面を見せる）
     const southGlass = new T.Group(); g.add(southGlass);
@@ -1069,7 +1145,7 @@ const Landmarks = {
     flat(signTexture('ステーションホテル小倉', 'STATION HOTEL KOKURA', '#10234a', '#ffffff', '#c9a15a'), 52, 16.25, 37.5, 52, BW + 52, Math.PI / 2);
     box(g, 0.4, 5.2, 0.4, mat('#8d97ab'), X1 + 9, deckY + 3.2, 34, 0.1);
     flat(signTexture('小倉城口', '南口', '#10234a', '#ffffff', '#ffd24a'), 14, 4.4, X1 + 9, deckY + 7, 34, Math.PI / 2);
-    return { group: g, ribMat, ribs, southGlass, exitGlow, footprint: 150 };
+    return { group: g, ribMat, ribs, southGlass, exitGlow, signs, footprint: 150 };
   },
 
   stadium(def) {
@@ -1217,13 +1293,60 @@ const Landmarks = {
     const lb = labelSprite(def.name, 70); lb.position.set(0, 66, 0); g.add(lb);
     return { group: g, footprint: 60 };
   },
+
+  /* ---- 駅の後ろに出す「代表的な建物」（目標駅のときだけ表示）---- */
+  shotengai(def) {                                   // 商店街（アーケード）
+    const g = new T.Group(), r = U.seeded(11);
+    for (let i = 0; i < 7; i++) {
+      const w = 13, h = 20 + r() * 14, x = -45 + i * 15;
+      box(g, w, h, 16, mat(POP[i % POP.length]), x, h / 2, 0, 0.15); box(g, w, 1, 6, mat(i % 2 ? '#ffffff' : '#e4572e'), x, 8, 10.5); box(g, w * 0.8, 3, 1, mat('#ffffff'), x, h + 1.5, 8.4);
+    }
+    for (const sx of [-9, 9]) box(g, 2, 14, 2, mat('#e4572e'), sx, 7, 15); box(g, 24, 4, 2, mat('#ffd24a'), 0, 15, 15);
+    const lb = labelSprite(def.name, 56); lb.position.set(0, 44, 6); g.add(lb);
+    return { group: g, footprint: 70 };
+  },
+  highway(def) {                                     // 都市高速（高架の道路を車が走る）
+    const g = new T.Group(), cars = [], cols = ['#ff6b6b', '#ffd24a', '#4aa8ff', '#ffffff', '#9be04a', '#ff9a5a'];
+    box(g, 170, 2.4, 16, mat('#5a6378'), 0, 17, 0); for (const sz of [-8, 8]) box(g, 170, 1.2, 0.6, mat('#cfd6e2'), 0, 19, sz);
+    for (let x = -80; x <= 80; x += 20) cyl(g, 1.6, 1.9, 17, 10, mat('#9aa8c4'), x, 8.5, 0);
+    for (let x = -80; x < 80; x += 14) box(g, 6, 0.1, 0.5, basic('#ffd24a'), x, 18.3, 0);
+    for (let i = 0; i < 8; i++) { const c = new T.Group(); box(c, 4.6, 1.8, 2.2, mat(cols[i % 6]), 0, 0.9, 0); box(c, 2.4, 1.3, 2, mat('#cfe6ff'), -0.2, 2.4, 0); c.position.set(0, 18.2, (i % 2 ? 3.2 : -3.2)); g.add(c); cars.push(c); }
+    const lb = labelSprite(def.name, 44); lb.position.set(0, 34, 0); g.add(lb);
+    return { group: g, footprint: 80, update(t) { cars.forEach((c, i) => { const d = i % 2 ? 1 : -1; c.position.x = (((i * 23 + t * 13 * d) % 160) + 160) % 160 - 80; c.rotation.y = d > 0 ? 0 : Math.PI; }); } };
+  },
+  jrline(def) {                                      // JR日豊本線（線路を電車が走る）
+    const g = new T.Group(), tr = new T.Group();
+    box(g, 190, 3, 18, mat('#9a8f7a'), 0, 1.5, 0, 0.2); for (const sz of [-1.2, 1.2]) box(g, 190, 0.3, 0.4, mat('#8a94aa'), 0, 3.2, sz);
+    for (let x = -90; x <= 90; x += 24) cyl(g, 0.3, 0.3, 11, 6, mat('#5a6a88'), x, 8.5, 6); box(g, 190, 0.15, 0.15, mat('#333333'), 0, 13.5, 6);
+    for (let i = 0; i < 4; i++) { const x = i * 18.4; box(tr, 17.6, 4.6, 3.2, mat('#e8eef7'), x, 6, 0, 0.15); box(tr, 17.7, 1.3, 3.3, basic('#2a4a86'), x, 7.2, 0); box(tr, 17.7, 0.9, 3.3, mat('#2fa05a'), x, 4.6, 0); }
+    g.add(tr);
+    const lb = labelSprite(def.name, 44); lb.position.set(0, 24, 0); g.add(lb);
+    return { group: g, footprint: 80, update(t) { tr.position.x = ((t * 14) % 230) - 125; } };
+  },
+  grandstand(def) {                                  // 競馬場（スタンド + 楕円のコース + 走る馬）
+    const g = new T.Group(), horses = [], cols = ['#ff5d8f', '#ffd24a', '#4aa8ff', '#9be04a'];
+    flat(g, ellipseShape(92, 36), '#79d27a', 0.1).position.z = 14; flat(g, ellipseShape(80, 28, 62, 14), '#c8a06a', 0.22).position.z = 14; flat(g, ellipseShape(62, 14), '#4fbf64', 0.2).position.z = 14;
+    box(g, 130, 22, 22, mat('#c4d0e6'), 0, 11, -34, 0.2); box(g, 130, 12, 16, mat('#aebbd4'), 0, 28, -37, 0.2); box(g, 138, 1.6, 30, mat('#e4572e'), 0, 35, -34, 0.15);
+    for (let i = 0; i < 9; i++) cyl(g, 0.3, 0.3, 11, 6, mat('#ffffff'), -60 + i * 15, 5.5, -22);
+    for (let i = 0; i < 5; i++) { box(g, 0.3, 9, 0.3, mat('#ffffff'), -50 + i * 25, 40, -34); box(g, 4, 2.4, 0.3, mat(POP[i]), -48 + i * 25, 43, -34); }
+    for (let i = 0; i < 4; i++) { const h = new T.Group(); box(h, 5, 2.6, 1.6, mat('#8b5a2b'), 0, 2.6, 0); box(h, 2, 2, 1.2, mat('#8b5a2b'), 3, 3.6, 0); box(h, 1.6, 1.8, 1.4, mat(cols[i]), -0.4, 4.4, 0); for (const [dx, dz] of [[-1.8, -.5], [-1.8, .5], [1.8, -.5], [1.8, .5]]) box(h, 0.5, 2, 0.5, mat('#5a3a1b'), dx, 1, dz); g.add(h); horses.push(h); }
+    const lb = labelSprite(def.name, 70); lb.position.set(0, 52, -34); g.add(lb);
+    return { group: g, footprint: 100, update(t) { horses.forEach((h, i) => { const a = t * 0.5 + i * 0.5, A = 71, B = 21; h.position.set(A * Math.cos(a), 0.3, 14 + B * Math.sin(a)); h.rotation.y = -Math.atan2(B * Math.cos(a), -A * Math.sin(a)); }); } };
+  },
+  town(def) {                                        // 住宅街
+    const g = new T.Group(), r = U.seeded(23);
+    for (let i = 0; i < 12; i++) { const x = -60 + (i % 6) * 22 + r() * 4, z = (i < 6 ? 0 : -18) + r() * 3, w = 9 + r() * 3, h = 6 + r() * 4; box(g, w, h, w, mat('#f0e6d0'), x, h / 2, z, 0.15); const c = new T.Mesh(new T.ConeGeometry(w * 0.82, 4.5, 4), mat(POP[i % POP.length])); c.rotation.y = Math.PI / 4; c.position.set(x, h + 2.2, z); g.add(c); }
+    for (const x of [-30, 34]) box(g, 14, 26, 12, litMat('#8fb6e8', 4, 5), x, 13, -34, 0.2);
+    const lb = labelSprite(def.name, 44); lb.position.set(0, 36, -10); g.add(lb);
+    return { group: g, footprint: 70 };
+  },
 };
 
 /* ==========================================================================
    10. WORLD  ―  3D シーンの組み立て（路線全長 8.8 km を実寸で配置）
    ========================================================================== */
 const World = {
-  scene: null, camera: null, sky: null, train: null, stations: [], landmarks: [], updaters: [], lit: [],
+  scene: null, camera: null, sky: null, train: null, stations: [], landmarks: [], backdrops: [], updaters: [], lit: [],
   mats: {}, building: null, vec: null,
 
   init() {
@@ -1279,8 +1402,27 @@ const World = {
       if (b.update) this.updaters.push(b.update);
       if (def.kind === 'stationBuilding') this.building = b;
     }
+    this.buildBackdrops();
     // 窓の灯り（夜に光る素材）を集める
     this.scene.traverse((o) => { const ms = Array.isArray(o.material) ? o.material : [o.material]; for (const m of ms) if (m && m.userData && m.userData.isLit && this.lit.indexOf(m) < 0) this.lit.push(m); });
+  },
+
+  /* 駅の後ろの「代表的な建物」。game-data.js の stations[].backdrop から作り、目標駅のときだけ表示する */
+  buildBackdrops() {
+    const V = Object.assign({ z: -140, lift: 26, scale: 2 }, DATA.backdropView || {});
+    for (const st of STATIONS) {
+      if (!st.backdrop) continue;
+      const grp = new T.Group(), inner = new T.Group(); grp.visible = false;
+      const hill = new T.Mesh(new T.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), mat('#79c46e')); hill.scale.set(130, V.lift, 80); grp.add(hill);   // 土台の丘
+      inner.scale.setScalar(V.scale); inner.position.y = V.lift; grp.add(inner);
+      for (const it of st.backdrop) {
+        const L = Landmarks[it.kind]; if (!L) continue;
+        const b = L({ name: it.name || st.name }); b.group.scale.setScalar(it.sc || 1); b.group.position.set(it.dx || 0, 0, it.z || 0); b.group.rotation.y = it.ry || 0;
+        b.group.traverse((o) => { if (o.isSprite) o.scale.multiplyScalar(0.5); });
+        inner.add(b.group); if (b.update) this.updaters.push(b.update);
+      }
+      grp.position.set(st.m, 0, bdZ(st)); this.scene.add(grp); this.backdrops.push({ st, group: grp });
+    }
   },
 
   buildCity() {
@@ -1290,6 +1432,7 @@ const World = {
     const city = instanced(sc, new T.BoxGeometry(1, 1, 1), M.city, N); let n = 0;
     const blocked = (x, z) => {
       if (x > -140 && x < 110 && Math.abs(z) < 150) return true;
+      for (const bd of this.backdrops) { const dx = x - bd.group.position.x; if (Math.abs(dx) < 140 && z * bd.group.position.z > 0 && Math.abs(z) > 50 && Math.abs(z) < 290) return true; }
       for (const l of this.landmarks) { const r0 = l.footprint || 0; if (!r0) continue; const dx = x - l.group.position.x, dz = z - l.group.position.z; if (dx * dx + dz * dz < (r0 + 24) * (r0 + 24)) return true; }
       return false;
     };
@@ -1333,9 +1476,11 @@ const World = {
   },
 
   trainLight() { return (DATA.lighting && DATA.lighting.trainLight) || { night: 0.7, launch: 0.5, charge: 0.9, range: 55 }; },
-  setTarget(st) { for (const s of this.stations) s.beacon.visible = !!st && s.st === st; },
+  setSign(st, vis) { for (const s of this.stations) if (s.st === st) s.signG.visible = vis; },
+  setTarget(st) { for (const s of this.stations) { s.beacon.visible = !!st && s.st === st; s.signG.visible = true; } for (const b of this.backdrops) b.group.visible = !!st && b.st === st; },
   // 発車カットシーン用: 南面のガラスを外し、開口から車両が見えるようにする
   setLaunchMode(on) { const b = this.building; if (b) b.southGlass.visible = !on; },
+  setBuildingSigns(vis) { const b = this.building; if (b) for (const m of b.signs) m.visible = vis; },
   setChargeMode(on) { if (this.building) this.building.exitGlow.visible = on; },
   chargeFx(p) {
     if (!this.building) return;
@@ -1377,10 +1522,22 @@ function setCam(px, py, pz, lx, ly, lz, fov) {
   const c = World.camera; c.position.set(px, py, pz); c.lookAt(lx, ly, lz);
   if (Math.abs(c.fov - fov) > 0.01) { c.fov = fov; c.updateProjectionMatrix(); }
 }
+let trainAlpha = 1;
+function setTrainAlpha(a) {                       // 車両をすうっと消す（車庫入り用）。1 = ふつう
+  const g = World.train.group; g.visible = a > 0.01;
+  if (Math.abs(a - trainAlpha) < 0.004) return; trainAlpha = a;
+  g.traverse((o) => {
+    if (!o.material || o === World.train.arrow) return;
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach((q) => {
+      if (q.userData.baseOp === undefined) { q.userData.baseOp = q.opacity; q.userData.baseTr = q.transparent; }
+      q.opacity = q.userData.baseOp * a; const tr = a < 0.999 || q.userData.baseTr; if (q.transparent !== tr) { q.transparent = tr; q.needsUpdate = true; }
+    });
+  });
+}
 function placeTrain(x, o = {}) {
   const g = World.train.group;
-  g.position.set(x + (o.jx || 0), TRACK_Y + (o.dy || 0), o.jz || 0); g.rotation.set(o.rx || 0, 0, o.rz || 0);
-  World.train.arrow.visible = !!o.arrow;
+  g.position.set(x + (o.jx || 0), TRACK_Y + (o.dy || 0), o.jz || 0); g.rotation.set(o.rx || 0, o.ry || 0, o.rz || 0);
+  World.train.arrow.visible = !!o.arrow; setTrainAlpha(o.alpha == null ? 1 : o.alpha);
 }
 const rnd = () => Math.random() * 2 - 1;
 
@@ -1424,7 +1581,7 @@ Scenes.map.title = {
 Scenes.map.charge = {
   enter() {
     this.t = 0; this.phase = 'ready'; this.target = State.target; this.gauge = Gauge.create(this.target.m); FX.clear(); Spoiler.reset();
-    World.applyPalette(State.round); World.applyLivery(State.round); World.applyDest(this.target); World.setTarget(this.target); World.setChargeMode(true);
+    World.applyPalette(State.round); World.applyLivery(State.round); World.applyDest(this.target); World.setTarget(this.target); World.setChargeMode(true); World.setBuildingSigns(false);
     Music.setMood('charge'); Music.inten = 0; Music.speed = 0; Music.chime('departure');
     if (!this.streaks) {
       const n = 90, pos = new Float32Array(n * 6); this.seg = Array.from({ length: n }, () => ({ x: U.rand(-100, 44), y: TRACK_Y + U.rand(-4, 8), z: U.rand(-11, 11), s: U.rand(0.6, 1.4) }));
@@ -1460,8 +1617,8 @@ Scenes.map.charge = {
   draw(g) {
     const p = this.phase === 'charging' ? this.gauge.p : 0, t = this.t;
     if (this.phase === 'charging') Hud.speedLines(g, t, p * 0.7);
-    Hud.topBar(g); Hud.targetCard(g, this.target, U.smooth(0, 0.45, t)); Hud.gauge(g, this.gauge, 190);
-    if (this.phase === 'charging') Hud.loupe(g, this.gauge, 236);
+    Hud.topBar(g); Hud.targetCard(g, this.target, U.smooth(0, 0.45, t)); Hud.gauge(g, this.gauge, 208);
+    if (this.phase === 'charging') Hud.loupe(g, this.gauge, 254);
     Hud.prompt(g, this.phase === 'ready' ? DATA.text.ready : (this.gauge.p >= 1 ? (DATA.text.chargeMax || DATA.text.charging) : DATA.text.charging), 604, t);
   },
 };
@@ -1470,10 +1627,10 @@ Scenes.map.charge = {
 Scenes.map.launch = {
   enter(a) {
     Music.inten = 1; Music.speed = 0; if (State.mode === 'online') Net.send({ t: 'launch', r: State.round });
-    this.a = a; this.t = 0; this.burst = false; this.done = false; this.cam = null; this.shot = -1; this.x = 0; FX.clear();
+    this.clk = 0; this.tapN = 0; this.tapT = null; this.a = a; this.t = 0; this.burst = false; this.done = false; this.cam = null; this.shot = -1; this.x = 0; FX.clear();
     Spoiler.begin(a.D - a.target.m);                                    // 誤差が thresholdM 未満（表示 0.0 m）なら先バレ演出を開始
     this.L = Math.min(DATA.launch.travelMaxM || 180, a.D * 0.4);       // このカットで走る距離（走行シーンの開始位置になる）
-    World.applyPalette(State.round); World.setChargeMode(false); World.setLaunchMode(true); World.setTarget(State.target);
+    World.applyPalette(State.round); World.setChargeMode(false); World.setLaunchMode(true); World.setBuildingSigns(false); World.setTarget(State.target);
   },
   exit() { World.setLaunchMode(false); },
   // 今のカット番号と、そのカット内の進行(0-1)
@@ -1482,7 +1639,7 @@ Scenes.map.launch = {
     const t0 = i ? S[i - 1].until : 0; return { i, s: S[i], k: U.clamp((t - t0) / Math.max(0.05, S[i].until - t0), 0, 1) };
   },
   update(dt) {
-    const Ld = DATA.launch, A = Ld.anticipate; this.t = Spoiler.holding() ? Math.min(this.t + dt, A - 0.03) : this.t + dt;   // 先バレのカットイン中は発車直前で待つ
+    this.clk = (this.clk || 0) + dt; const Ld = DATA.launch, A = Ld.anticipate; this.t = Spoiler.holding() ? Math.min(this.t + dt, A - 0.03) : this.t + dt;   // 先バレのカットイン中は発車直前で待つ
     const t = this.t, bt = Math.max(0.3, Ld.sec - A), TL = World.trainLight();
     if (!this.burst && t >= A) { this.burst = true; Sound.launch(); Music.setMood('run'); Flash.hit('#ffffff', 0.85, 5); }
     const u = U.clamp((t - A) / bt, 0, 1), x = t < A ? 0 : this.L * Math.pow(u, Ld.accelPower || 1.7);
@@ -1506,7 +1663,11 @@ Scenes.map.launch = {
     FX.update(dt);
     if (t >= Ld.sec) this.finish();
   },
-  onDown() { if (this.t > DATA.launch.skipAfter && !Spoiler.holding()) this.finish(); },
+  onDown() {
+    const c = this.clk || 0; this.tapN = (c - (this.tapT == null ? -9 : this.tapT) < 0.6) ? (this.tapN || 0) + 1 : 1; this.tapT = c;
+    if (Spoiler.holding()) { if (this.tapN >= 3) { Spoiler.skip(); this.tapN = 0; Toast.show('確定演出をスキップ', 1.2); } return; }          // 確定演出は、素早く 3 回タップでスキップ
+    if (this.t > DATA.launch.skipAfter) this.finish();
+  },
   finish() { if (this.done) return; this.done = true; Flash.hit('#ffffff', 0.5, 6); Scenes.go('run', Object.assign({}, this.a, { x0: this.x, cam: this.cam })); },
   draw(g) {
     const t = this.t, A = DATA.launch.anticipate, age = t - A, bu = U.clamp(age / Math.max(0.3, DATA.launch.sec - A), 0, 1);
@@ -1530,73 +1691,73 @@ Scenes.map.launch = {
 /* ---- Run + Result（走行 → 停車 → 判定） ---- */
 Scenes.map.run = {
   enter(a) {
-    this.target = a.target; this.D = a.D; this.t = 0; this.phase = 'run'; this.u = 0; this.x0 = Math.min(a.x0 || 0, a.D); this.x = this.x0; this.blendCam = a.cam || null; this.blend = a.cam ? 1 : 0; this.v = 0; this.k = 0; this.derail = null; this.shake = 0;
-    this.brakeDone = false; this.chimed = false; this.rt = 0; this.fwTimer = 0; this.scoreShown = 0; this.res = null; this.sparkT = 0;
-    this.derailed = this.D + TRAIN_LEN / 2 > END_X;
+    this.target = a.target; this.D = a.D; this.t = 0; this.phase = 'run'; this.u = 0; this.x0 = Math.min(a.x0 || 0, a.D); this.x = this.x0; this.blendCam = a.cam || null; this.blend = a.cam ? 1 : 0; this.v = 0; this.k = 0; this.alpha = 1; this.dz = 0; this.ry = 0; this.dt2 = 0; this.shake = 0;
+    this.brakeDone = false; this.chimed = false; this.toast = null; this.toastSeen = new Set(); this.spotPing = false; this.rt = 0; this.fwTimer = 0; this.scoreShown = 0; this.res = null; this.sparkT = 0;
+    this.depot = this.D > DEPOT_M;                                      // 出しすぎ（終点も通り過ぎる）→ 終点で止まって回送、車庫へ
+    this.Deff = this.depot ? DEPOT_M - 3 : this.D; this.x0 = Math.min(this.x0, this.Deff); this.x = this.x0;
     this.err = this.D - this.target.m;
-    this.judge = Judgement.evaluate(this.err, this.derailed); Spoiler.toRun();
+    this.judge = Judgement.evaluate(this.err, this.depot); Spoiler.toRun();
     if (Spoiler.on && this.judge.id === 'PERFECT') this.judge.sub = (DATA.foreshadow && DATA.foreshadow.resultSub) || this.judge.sub;   // 先バレ的中
-    this.anchor = this.judge.ok ? this.target.m : this.D;           // 停車カメラの注視点
-    this.T = DATA.run.baseSec + DATA.run.secPerSqrtKm * Math.sqrt(this.D / 1000);
+    this.anchor = this.judge.ok ? this.target.m : this.Deff;           // 停車カメラの注視点
+    this.T = DATA.run.baseSec + DATA.run.secPerSqrtKm * Math.sqrt(this.Deff / 1000);
     if (Spoiler.on && this.judge.id === 'PERFECT') this.T *= Spoiler.stretch();           // 演出の時間を確保するため、走行をゆっくりに
     this.zoomF = this.judge.id === 'PERFECT' ? DATA.run.zoomPerfect : this.judge.id === 'GREAT' ? DATA.run.zoomGreat : 1;
-    FX.clear(); World.applyPalette(State.round); World.setTarget(this.target); World.setChargeMode(false);
+    FX.clear(); World.applyPalette(State.round); World.setTarget(this.target); World.setChargeMode(false); World.setBuildingSigns(this.x > 260);
     this.camPos = null;
   },
-  startDerail() {
-    const d = this.derail = { t: 0, vx: Math.max(60, this.v), y: 0, vy: 0, rot: 0 };
-    this.x = END_X - TRAIN_LEN / 2; this.shake = 1.2; Sound.crash(); Flash.hit('#ffd9a0', 0.5, 5);
-    const p = World.project(this.x + TRAIN_LEN / 2, TRACK_Y + 1, 0); if (p) { FX.sparks(p.x, p.y, 36, 1, '#ffcf6a'); FX.smoke(p.x, p.y, 8); }
-    return d;
+  startDepot() {                                   // 終点で止まる → 行先が「回送」になり、車庫へ入っていく
+    this.phase = 'depot'; this.dt2 = 0; this.v = 0; World.applyDest({ name: '回送', kana: 'かいそう' });
+    Sound.tone(660, 0.22, { type: 'triangle', gain: 0.15 }); Sound.tone(494, 0.34, { type: 'triangle', gain: 0.15, delay: 0.22 });
   },
   finish() {
-    this.phase = 'result'; this.rt = 0; if (this.judge.id === 'PERFECT') Spoiler.settle(); else Spoiler.reset();
+    this.phase = 'result'; this.rt = 0; if (this.target.backdrop) World.setSign(this.target, false); if (this.judge.id === 'PERFECT') Spoiler.settle(); else Spoiler.reset();
     const j = this.judge; this.res = State.record(j, this.err); Sound.result(j.id); if (State.mode === 'online') Net.send({ t: 'res', r: State.round, pts: this.res.pts, err: this.err, id: j.id, score: State.score }); Music.setMood('result'); Music.speed = 0;
     const p = World.project(this.x, TRACK_Y + 3, 0) || { x: 180, y: 330 };
     if (j.id === 'PERFECT') { Flash.hit('#fff3c0', 0.6, 4); this.fwTimer = 0; }
     else if (j.id === 'GREAT') FX.confetti(70, -10);
     else if (j.id === 'GOOD') { for (let i = 0; i < 8; i++) FX.add({ kind: 'spark', x: p.x, y: p.y, vx: U.rand(-60, 60), vy: U.rand(-140, -40), g: 200, life: 0.7, size: 2, color: '#8fdcff' }); }
-    else { this.shake = Math.max(this.shake, 0.9); FX.smoke(p.x, p.y, 12); }
+    else if (j.id !== 'DEPOT') { this.shake = Math.max(this.shake, 0.9); FX.smoke(p.x, p.y, 12); }
   },
   update(dt) {
     this.t += dt; this.shake = Math.max(0, this.shake - dt * 2.4);
     const half = TRAIN_LEN / 2, P = DATA.run.decelPower;
     if (this.phase === 'run') {
       this.u = U.clamp(this.t / this.T, 0, 1);
-      if (!this.derail) {
-        this.x = this.x0 + (this.D - this.x0) * (1 - Math.pow(1 - this.u, P)); this.v = (this.D - this.x0) * P * Math.pow(1 - this.u, P - 1) / this.T;
-        if (this.derailed && this.x + half > END_X) this.startDerail();
-        else {
-          const rem = this.D - this.x;
-          if (!this.chimed && rem < 480) { this.chimed = true; Music.chime('approach'); }
-          if (!this.brakeDone && rem < 500) { this.brakeDone = true; Sound.brake(Math.max(0.5, this.T * (1 - this.u)), !this.judge.ok); }
-          if (rem < 500 && this.u < 0.99) { this.sparkT -= dt; if (this.sparkT <= 0) { this.sparkT = 0.05; const p = World.project(this.x - 20, TRACK_Y - 1.5, 1.5); if (p) FX.sparks(p.x, p.y, 2, -1, '#ffd98a'); } }
-          if (this.u >= 1) this.finish();
-        }
+      this.x = this.x0 + (this.Deff - this.x0) * (1 - Math.pow(1 - this.u, P)); this.v = (this.Deff - this.x0) * P * Math.pow(1 - this.u, P - 1) / this.T;
+      const rem = this.Deff - this.x;
+      if (!this.chimed && rem < 480) { this.chimed = true; Music.chime('approach'); }
+      if (!this.brakeDone && rem < 500) { this.brakeDone = true; Sound.brake(Math.max(0.5, this.T * (1 - this.u)), !this.judge.ok); }
+      if (rem < 500 && this.u < 0.99) { this.sparkT -= dt; if (this.sparkT <= 0) { this.sparkT = 0.05; const p = World.project(this.x - 20, TRACK_Y - 1.5, 1.5); if (p) FX.sparks(p.x, p.y, 2, -1, '#ffd98a'); } }
+      // 沿線の見どころ: 近づく駅ごとに名所のお知らせを出し、遠くに建物も見せる
+      for (const st of STATIONS) {
+        if (!st.appeal || st === this.target || st.m <= 0 || st.m >= this.target.m || this.toastSeen.has(st)) continue;
+        if (this.x > st.m - 450 && this.x < st.m + 60) { this.toastSeen.add(st); this.toast = { st, t: 0 }; Sound.tone(1175, 0.08, { type: 'triangle', gain: 0.09 }); Sound.tone(1568, 0.12, { type: 'triangle', gain: 0.09, delay: 0.08 }); }
       }
-      if (this.derail) {
-        const d = this.derail; d.t += dt; d.vx *= Math.pow(0.35, dt); this.x += d.vx * dt; this.v = d.vx;
-        if (d.t > 0.25) { d.vy += 30 * dt; d.y -= d.vy * dt; d.rot = Math.min(0.5, d.rot + 0.5 * dt); }
-        if (d.y < -(TRACK_Y - 1.5)) { d.y = -(TRACK_Y - 1.5); if (!d.hit) { d.hit = true; this.shake = 1.4; const p = World.project(this.x, 2, 0); if (p) FX.smoke(p.x, p.y, 14); } }
-        const p = World.project(this.x + half, TRACK_Y + 1 + d.y, 0); if (p && Math.random() < 0.8) FX.sparks(p.x, p.y, 2, 1, '#ffcf6a');
-        if (d.t > 1.4) this.finish();
-      }
+      if (this.toast) { this.toast.t += dt; if (this.toast.t > 2.6) this.toast = null; }
+      for (const bd of World.backdrops) bd.group.visible = bd.st === this.target || (bd.st.m > this.x - 120 && bd.st.m < this.x + 700 && bd.st.m < this.target.m);
+      if (this.u >= 1) { if (this.depot) this.startDepot(); else this.finish(); }
+    } else if (this.phase === 'depot') {
+      this.dt2 += dt; const e = U.clamp((this.dt2 - 0.7) / 1.7, 0, 1), q = e * e;     // 少し止まって「回送」→ 横の車庫へ曲がりながら、すうっと消える
+      this.x = this.Deff + 70 * q; this.dz = 38 * q; this.ry = -0.5 * U.smooth(0, 0.6, e); this.alpha = 1 - U.smooth(0.4, 0.95, e); this.v = 30 + 90 * q;
+      if (this.dt2 > 2.6) { this.alpha = 0; this.finish(); }
     } else {
-      this.rt += dt;
+      this.rt += dt; this.toast = null;
+      for (const bd of World.backdrops) bd.group.visible = bd.st === this.target;
+      if (!this.spotPing && this.rt > 1.1 && this.target.appeal) { this.spotPing = true; Sound.tone(784, 0.1, { type: 'triangle', gain: 0.12 }); Sound.tone(1047, 0.1, { type: 'triangle', gain: 0.12, delay: 0.1 }); Sound.tone(1568, 0.22, { type: 'triangle', gain: 0.12, delay: 0.2 }); FX.confetti(36, -10); }
       this.scoreShown = Math.min(this.res.pts, this.scoreShown + this.res.pts * dt * 1.6);
       if (this.judge.id === 'PERFECT' && this.rt < 2.6) {
         this.fwTimer -= dt;
         if (this.fwTimer <= 0) { this.fwTimer = 0.28; FX.firework(U.rand(60, 300), U.rand(90, 260), U.pick(['#ffd24a', '#ff7fa8', '#8fdcff', '#9dffb8', '#ffffff'])); Sound.noise(0.18, { type: 'highpass', f0: 3500, f1: 1500, gain: 0.07 }); }
       }
     }
-    this.k = U.clamp(this.v / 1500, 0, 1) * (this.phase === 'run' ? 1 : 0); Music.speed = this.k;
+    this.k = U.clamp(this.v / 1500, 0, 1) * (this.phase === 'run' ? 1 : 0); Music.speed = this.k; World.setBuildingSigns(this.x > 260);
     // 3D: 車両とカメラ
-    const d = this.derail;
-    placeTrain(this.x, { arrow: !d, dy: d ? d.y : 0, rz: d ? -d.rot : 0, rx: d ? d.rot * 0.6 : 0 });
+    placeTrain(this.x, { arrow: !this.depot && !(this.phase === 'result' && this.rt > 0.9 && this.target.backdrop), jz: this.dz, ry: this.ry, alpha: this.alpha });
     const c = DATA.camera.run, s = DATA.camera.station, wide = this.judge.ok ? 1 : 1.7;
-    const rem = this.anchor - this.x, b = d ? 0 : U.smooth(0, 1, 1 - U.clamp((rem - 40) / 220, 0, 1));
+    const rem = this.anchor - this.x, b = U.smooth(0, 1, 1 - U.clamp((rem - 40) / 220, 0, 1));
     const cp = [this.x + c.pos[0], TRACK_Y + c.pos[1], c.pos[2]], cl = [this.x + c.look[0], TRACK_Y + c.look[1], c.look[2]];
-    const sp = [this.anchor + s.pos[0], TRACK_Y + s.pos[1] + (wide - 1) * 6, s.pos[2] * wide], sl = [this.anchor + s.look[0], TRACK_Y + s.look[1], s.look[2]];
+    const fl = this.target.backdrop && this.target.side === 'W' ? -1 : 1;      // 西がわの名所は、カメラも線路の西がわから見る（位置関係をそろえる）
+    const sp = [this.anchor + s.pos[0], TRACK_Y + s.pos[1] + (wide - 1) * 6, s.pos[2] * wide * fl], sl = [this.anchor + s.look[0], TRACK_Y + s.look[1], s.look[2] * fl];
     const pos = [0, 1, 2].map((i) => U.lerp(cp[i], sp[i], b)), look = [0, 1, 2].map((i) => U.lerp(cl[i], sl[i], b));
     if (this.phase === 'result' && this.zoomF < 1) { const z = U.lerp(1, this.zoomF, U.smooth(0, 1.2, this.rt)); for (let i = 0; i < 3; i++) pos[i] = look[i] + (pos[i] - look[i]) * z; }
     let fov = U.lerp(c.fov + c.fovAtSpeed * this.k, s.fov, b);
@@ -1604,13 +1765,29 @@ Scenes.map.run = {
       this.blend = Math.max(0, this.blend - dt / 0.8); const q = U.smooth(0, 1, this.blend), bc = this.blendCam;
       for (let i = 0; i < 3; i++) { pos[i] = U.lerp(pos[i], bc.p[i], q); look[i] = U.lerp(look[i], bc.l[i], q); } fov = U.lerp(fov, bc.f, q);
     }
+    if (this.phase === 'result' && this.target.backdrop && this.judge.id !== 'DEPOT') {    // 到着後、カメラが後ろの名所にぐーっと寄る（ズーム）
+      const q = U.smooth(0.9, 2.6, this.rt), V = Object.assign({ z: -140, lift: 26, scale: 2 }, DATA.backdropView || {});
+      const sc = [this.target.m, TRACK_Y - 14 + V.lift + V.scale * 13, bdZ(this.target)];
+      for (let i = 0; i < 3; i++) look[i] = U.lerp(look[i], sc[i], 0.66 * q);
+      pos[2] += bdSide(this.target) * 6 * q; fov *= U.lerp(1, 0.9, q);
+      if (this.rt > 0.9) for (const w of World.stations) w.beacon.visible = false;      // 光の柱は名所の邪魔になるので消す
+    }
     if (this.x < 190) pos[0] = Math.max(pos[0], (DATA.launch && DATA.launch.minCamX) || 55);   // 発車直後もカメラは駅ビルの外
     const sh = this.shake + this.k * 0.35;
     setCam(pos[0] + rnd() * sh, pos[1] + rnd() * sh, pos[2] + rnd() * sh, look[0], look[1], look[2], fov);
     FX.update(dt);
   },
+  // 名所の説明（カード＋ズーム）が出そろうまでは、タップで先へ進めない
+  unlockT() { return this.judge && this.judge.id !== 'DEPOT' && this.target && this.target.appeal ? 2.8 : 0.7; },
+  // 連続タップ: 演出の途中で押すと最後まで一気に見せ、もう一度押すと次へ進む。走行中は素早く 3 回タップで結果までスキップ
   onDown() {
-    if (this.phase !== 'result' || this.rt < 0.7) return;
+    const now = this.t + (this.rt || 0); this.tapN = (now - (this.tapT == null ? -9 : this.tapT) < 0.6) ? (this.tapN || 0) + 1 : 1; this.tapT = now;
+    if (this.phase === 'run') { if (this.tapN >= 3 && this.t < this.T) { this.t = this.T; this.tapN = 0; } return; }
+    if (this.phase === 'depot') { if (this.dt2 > 0.3) { this.alpha = 0; this.finish(); } return; }
+    if (this.phase !== 'result') return;
+    const u = this.unlockT();
+    if (this.rt < u) { if (this.rt < 0.2) return; this.rt = u; this.scoreShown = this.res.pts; this.skipT = this.t; return; }      // 1 回目: 演出を飛ばして最後まで表示
+    if (this.skipT != null && this.t - this.skipT < 0.12) return;                                                                   // 続けて押した 2 回目の誤爆だけ防ぐ
     Scenes.go(State.next());
   },
   // 今通っている名所（実在の名所名）をバッジで表示
@@ -1625,13 +1802,22 @@ Scenes.map.run = {
   draw(g) {
     Spoiler.drawBack(g);
     Hud.speedLines(g, this.t, this.k); FX.draw(g); Hud.topBar(g);
-    if (this.phase === 'run') {
+    if (this.phase !== 'result') {
       Hud.route(g, 62, this.x, this.target);
+      if (this.phase === 'run') {
       const rem = this.target.m - this.x;
       Gfx.text(g, rem >= 0 ? `あと ${U.dist(rem)}` : `通過 ${U.dist(-rem)}`, 180, 150, Object.assign({}, DISP, { size: 22, align: 'center', color: rem >= -1 ? '#fff' : '#ff8a96', stroke: 'rgba(0,0,0,0.6)', strokeW: 5 }));
       this.sightBadge(g);
+      if (this.toast) { const q = this.toast.t, k = U.smooth(0, 0.35, q) * (1 - U.smooth(2.2, 2.6, q)); Hud.spotCard(g, this.toast.st, k, 166, q, true); }
+      } else this.drawDepot(g);
     } else this.drawResult(g);
     Spoiler.drawFront(g, this.phase === 'result');                      // 結果表示中は枠だけ残す
+  },
+  drawDepot(g) {                                   // 「回送 → 車庫へ」を絵で見せる
+    const t = this.dt2, a = U.clamp(t * 4, 0, 1), sc = 1 + 0.1 * Math.sin(t * 9);
+    g.save(); g.globalAlpha = a; g.translate(180, 236); g.scale(sc, sc); Icons.badge(g, 'depot', 0, 0, 46, { ring: '#ffb347' }); g.restore();
+    Gfx.text(g, '回送', 180, 322, Object.assign({}, DISP, { size: 36, align: 'center', color: '#ffb347', stroke: '#4c2a00', strokeW: 9, alpha: a }));
+    Gfx.text(g, '車庫へ…', 180, 352, { size: 16, weight: 900, align: 'center', color: '#fff', stroke: 'rgba(0,0,0,0.6)', strokeW: 5, alpha: a });
   },
   drawResult(g) {
     const j = this.judge, rt = this.rt, s = 1 + 0.9 * Math.exp(-7 * rt) * Math.cos(18 * rt), al = U.clamp(rt * 8, 0, 1);
@@ -1639,6 +1825,8 @@ Scenes.map.run = {
     g.save(); g.translate(180, 214); g.scale(s, s); g.globalAlpha = al;
     Gfx.text(g, j.label, 0, 0, Object.assign({}, DISP, { size: fs, align: 'center', color: j.color, stroke: j.edge, strokeW: 11 }));
     Gfx.text(g, j.label, 0, 0, Object.assign({}, DISP, { size: fs, align: 'center', color: j.color })); g.restore();
+    if (j.id === 'DEPOT') { g.save(); g.globalAlpha = al; g.translate(180, 140); g.scale(s, s); Icons.badge(g, 'depot', 0, 0, 34, { ring: '#ffb347' }); g.restore(); }
+    if (j.id !== 'DEPOT' && this.target.appeal) Hud.spotCard(g, this.target, U.smooth(1.1, 1.7, rt), 62, rt, false);
     const sub = this.res.just && !Spoiler.on ? 'ジャスト 0.0 m！満点！' : j.sub;
     Gfx.text(g, sub, 180, 252, { size: 16, weight: 900, align: 'center', color: '#fff', stroke: 'rgba(0,0,0,0.6)', strokeW: 5, alpha: U.clamp((rt - 0.15) * 6, 0, 1) });
     const k = U.smooth(0.3, 0.7, rt), y = 446 + (1 - k) * 200;
@@ -1651,10 +1839,10 @@ Scenes.map.run = {
     Gfx.text(g, `+${U.fmt(this.scoreShown)}`, 328, y + 82, Object.assign({}, DISP, { size: 26, align: 'right', color: '#ffd24a' }));
     if (this.res.combo >= 2) Gfx.text(g, `COMBO ×${this.res.combo}`, 328, y + 28, { size: 14, weight: 900, align: 'right', color: '#6dffb8' });
     Gfx.text(g, this.res.just ? `ジャスト満点 ${U.fmt(this.res.base)}` : this.res.pts > 0 ? `基本 ${U.fmt(this.res.base)}` + (this.res.bonus ? ` + コンボ ${U.fmt(this.res.bonus)}` : '') : 'ミス（0点）', 32, y + 102, { size: 10, color: '#8ea8d8' });
-    const tip = this.target.tip || this.target.spot;
-    if (tip) Gfx.text(g, '★ ' + tip, 32, y + 124, { size: Gfx.fit(g, '★ ' + tip, 296, 11, FONT_B, 700), color: '#9fe6ff' });
+    const ic = this.target.icons || []; ic.forEach((k, i) => Icons.badge(g, k, 44 + i * 30, y + 122, 12));      // 駅の説明は絵 + 短い文字
+    if (this.target.desc) { const tx = 44 + Math.max(0, ic.length - 1) * 30 + 20, tw = 334 - tx; Gfx.text(g, this.target.desc, tx, y + 126, { size: Gfx.fit(g, this.target.desc, tw, 12, FONT_B, 700), weight: 700, color: '#9fe6ff' }); }
     const msg = State.round + 1 < DATA.rounds ? DATA.text.next : DATA.text.toFinal;
-    Gfx.text(g, msg + ' ▶', 180, y + 148, { size: 14, align: 'center', color: '#ffe9a8', alpha: rt > 0.7 ? 0.6 + 0.4 * Math.sin(rt * 6) : 0 });
+    Gfx.text(g, msg + ' ▶', 180, y + 148, { size: 14, align: 'center', color: '#ffe9a8', alpha: rt > this.unlockT() ? 0.6 + 0.4 * Math.sin(rt * 6) : 0 });
     g.restore();
   },
 };
@@ -1730,12 +1918,23 @@ Scenes.map.final = {
     State.results.forEach((r, i) => {
       const y = 280 + i * 48, a = U.clamp((t - 0.3 - i * 0.12) * 5, 0, 1);
       g.save(); g.globalAlpha = a; Gfx.rr(g, 20, y, 320, 40, 10); g.fillStyle = 'rgba(255,255,255,0.07)'; g.fill();
-      Gfx.text(g, String(i + 1), 36, y + 26, { size: 13, weight: 900, align: 'center', color: '#8ea8d8' });
+      const rs = STATIONS.find((q) => q.name === r.station), ric = rs && rs.icons && rs.icons[0];
+      if (ric) Icons.badge(g, ric, 36, y + 20, 14); else Gfx.text(g, String(i + 1), 36, y + 26, { size: 13, weight: 900, align: 'center', color: '#8ea8d8' });
       Gfx.text(g, r.station, 54, y + 26, { size: Gfx.fit(g, r.station, 110, 16, FONT_B, 900), weight: 900 });
       Gfx.text(g, r.judge.label.replace('!', ''), 206, y + 26, { size: 13, weight: 900, align: 'center', color: r.judge.color });
       Gfx.text(g, `${U.sign(r.err, 1)} m`, 262, y + 26, { size: 12, align: 'center', color: '#bcd2ff' });
       Gfx.text(g, U.fmt(r.pts), 330, y + 26, { size: 14, weight: 900, align: 'right', color: '#ffd24a' }); g.restore();
     });
+    // きょうめぐった名所（絵 + 名前）
+    const vis = State.results.map((r) => STATIONS.find((q) => q.name === r.station)).filter((q) => q && q.appeal), nv = vis.length;
+    if (nv) {
+      Gfx.text(g, 'きょうの おでかけスポット', 180, 530, { size: 11, weight: 900, align: 'center', color: '#ffd24a', alpha: U.clamp((t - 1.2) * 3, 0, 1) });
+      vis.forEach((q, i) => {
+        const a = U.clamp((t - 1.3 - i * 0.15) * 5, 0, 1), cx = 180 + (i - (nv - 1) / 2) * 66;
+        g.save(); g.globalAlpha = a; g.translate(cx, 556 + (1 - a) * 14); Icons.badge(g, q.icons[0], 0, 0, 15, { ring: '#ffd24a' }); g.restore();
+        Gfx.text(g, q.appeal.name, cx, 584, { size: Gfx.fit(g, q.appeal.name, 62, 9, FONT_B, 700), weight: 700, align: 'center', color: '#cfe0ff', alpha: a });
+      });
+    }
     Hud.prompt(g, State.mode === 'challenge' ? 'タップでチャレンジを送る' : Ranking.cfg().enabled ? 'タップで今日のランキングへ' : DATA.text.retry, 604, t); Hud.topBar(g, false); FX.draw(g);
   },
 };
@@ -2094,7 +2293,7 @@ Scenes.map.tutorial = {
     if (this.step === 2 && this.phase === 'charging') {                 // 長押しを離した
       Sound.chargeStop(); const min = (DATA.charge && DATA.charge.minHoldSec) || 0.3;
       if (this.hold < min) { this.phase = 'ready'; this.hold = 0; this.gauge = Gauge.create(this.target.m); Toast.show('ポチッと押すだけではダメ！押しっぱなしにしてね', 3); return; }
-      const err = this.gauge.meters - this.target.m, j = Judgement.evaluate(err, false); this.res = { err, j }; this.phase = 'result'; this.tries++; Sound.result(j.id); this.st = 0; this.setBtns(); return;
+      const err = this.gauge.meters - this.target.m, j = Judgement.evaluate(err, this.gauge.meters > DEPOT_M); this.res = { err, j }; this.phase = 'result'; this.tries++; Sound.result(j.id); this.st = 0; this.setBtns(); return;
     }
     if (!b || this.st < 0.3) return; Sound.tone(660, 0.1, { type: 'triangle', gain: 0.12 });
     if (b.id === 'next') { if (this.step < 2) this.go(this.step + 1); } else if (b.id === 'back') this.go(Math.max(0, this.step - 1));
@@ -2142,16 +2341,16 @@ Scenes.map.tutorial = {
       const Gc = this.gauge, charging = this.phase === 'charging', tg = this.target;
       Gfx.text(g, `目標: ${tg.name} 駅（${U.km1(tg.m)}）`, 180, 124, { size: 15, weight: 900, align: 'center', color: '#fff' });
       Hud.gauge(g, Gc, 190); Hud.loupe(g, Gc, 262);
-      const near = Math.abs(Gc.meters - tg.m) <= DATA.gaugeSettings.zoneM, msg = this.phase === 'result' ? '' : !charging ? '画面を押しっぱなしにしてスタート！' : Gc.p >= 1 ? '最大！指をはなしてみよう' : near ? 'ルーペを見て！白い線が黄色に来たら離す！' : 'そのまま押し続けて… 黄色い枠をめざす';
+      const near = Math.abs(Gc.meters - tg.m) <= DATA.gaugeSettings.zoneM, msg = this.phase === 'result' ? '' : !charging ? '画面を押しっぱなしにしてスタート！' : Gc.p >= 1 ? '最大！はなすと車庫に戻っちゃう！' : near ? 'ルーペを見て！白い線が黄色に来たら離す！' : 'そのまま押し続けて… 黄色い枠をめざす';
       if (msg) Gfx.text(g, msg, 180, 340, { size: Gfx.fit(g, msg, 320, 15, FONT_B, 900), weight: 900, align: 'center', color: '#ffe9a8' });
       if (this.phase !== 'result') this.finger(g, 180, 430, this.st, charging);
       else {
         const r = this.res, j = r.j, s = 1 + 0.6 * Math.exp(-7 * t) * Math.cos(16 * t);
         g.save(); g.translate(180, 366); g.scale(s, s); Gfx.text(g, j.label, 0, 0, Object.assign({}, DISP, { size: 44, align: 'center', color: j.color, stroke: j.edge, strokeW: 10 })); Gfx.text(g, j.label, 0, 0, Object.assign({}, DISP, { size: 44, align: 'center', color: j.color })); g.restore();
         Gfx.text(g, `誤差 ${U.sign(r.err, 1)} m`, 180, 402, { size: 16, weight: 900, align: 'center', color: '#fff' });
-        const tip = j.ok ? (Math.abs(r.err) < DATA.score.justTol ? '0.0 m！満点のジャストだよ！' : 'いいね！あとは ±1 m 以内をねらおう') : r.err > 0 ? '行きすぎ！もう少し早く離そう' : '手前！もう少し長く押そう';
+        const tip = j.ok ? (Math.abs(r.err) < DATA.score.justTol ? '0.0 m！満点のジャストだよ！' : 'いいね！あとは ±1 m 以内をねらおう') : j.id === 'DEPOT' ? '出しすぎ！車庫に戻っちゃった。もう少し早くはなそう' : r.err > 0 ? '行きすぎ！もう少し早く離そう' : '手前！もう少し長く押そう';
         Gfx.text(g, tip, 180, 440, { size: 13, align: 'center', color: '#ffe9a8' });
-        Gfx.text(g, '本番では、結果のあとに駅のミニ豆知識も出るよ', 180, 480, { size: 11, align: 'center', color: '#9fb6e0' });
+        Gfx.text(g, '本番では、結果のあとに駅の絵と説明も出るよ', 180, 480, { size: 11, align: 'center', color: '#9fb6e0' });
       }
     }
     Btns.draw(g, this.btns, t); Hud.topBar(g, false);
